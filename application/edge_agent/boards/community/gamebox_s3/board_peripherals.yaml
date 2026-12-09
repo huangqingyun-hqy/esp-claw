@@ -32,7 +32,7 @@ peripherals:
   # NOTE: board manager has no 'adc' standard peripheral type;
   # read via lua_driver_adc at runtime instead.
 
-  # Audio codec control I2C: SDA=GPIO41, SCL=GPIO42 (codec model TBD)
+  # Audio codec control I2C: SDA=GPIO41, SCL=GPIO42 (ES8311, 8-bit addr 0x30)
   - name: i2c_master
     type: i2c
     role: master
@@ -41,6 +41,31 @@ peripherals:
       pins:
         sda: 41
         scl: 42
+
+  # Single full-duplex I2S shared by the ES8311 DAC (speaker) and ADC (mic)
+  # logical devices: MCLK=47, BCLK=40, WS=39, DIN(mic data)=38, DOUT(playback)=48.
+  # format std-in makes the driver initialize BOTH channels in one call
+  # (TX acts as the clock master); see periph_i2s.c duplex handling.
+  - name: i2s_audio
+    type: i2s
+    role: master
+    format: std-in
+    config:
+      port: 0
+      sample_rate_hz: 16000
+      clk_src: I2S_CLK_SRC_DEFAULT
+      mclk_multiple: 256
+      data_bit_width: 16
+      slot_bit_width: I2S_SLOT_BIT_WIDTH_AUTO
+      slot_mode: I2S_SLOT_MODE_MONO
+      slot_mask: I2S_STD_SLOT_LEFT
+      ws_width: 16
+      pins:
+        mclk: 47
+        bclk: 40
+        ws: 39
+        din: 38
+        dout: 48
 
   # SD card SPI bus: MOSI=GPIO18, MISO=GPIO17, CLK=GPIO46 (CS=16 in device)
   - name: spi_sdcard
