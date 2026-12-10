@@ -1,4 +1,7 @@
 # gamebox_s3 board defaults
+# NOTE: CONFIG_APP_CLAW_LUA_MODULE_AUDIO pulls esp-dsp/esp_audio_codec/esp_asrc
+# from the component registry; enable it only when the build host can reach the
+# registry. Mic verification meanwhile uses the built-in `mic` REPL command.
 # DHT11 backend for lua_module_environmental_sensor
 CONFIG_LUA_MODULE_ENVIRONMENTAL_SENSOR_BACKEND_DHT=y
 

@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,8 @@
 #include "freertos/task.h"
 #include "linenoise/linenoise.h"
 #include "esp_idf_version.h"
+#include "audio_capture.h"
+#include "audio_hub.h"
 
 #if CONFIG_APP_CLAW_CAP_LUA
 #include "cmd_cap_lua.h"
@@ -379,6 +382,64 @@ static int cmd_hwmap(int argc, char **argv)
     return err == ESP_OK ? 0 : 1;
 }
 
+/* Quick microphone health check: subscribe to the audio hub capture stream
+ * and print RMS/peak per 100 ms block. Usage: mic [seconds] (default 3). */
+static int cmd_mic(int argc, char **argv)
+{
+    int seconds = 3;
+    if (argc >= 2) {
+        seconds = atoi(argv[1]);
+        if (seconds < 1) seconds = 1;
+        if (seconds > 10) seconds = 10;
+    }
+
+    audio_capture_handle_t capture = NULL;
+    esp_err_t err = audio_hub_get_capture(&capture);
+    if (err != ESP_OK || capture == NULL) {
+        printf("mic: capture unavailable (%s)\n", esp_err_to_name(err));
+        return 1;
+    }
+
+    audio_capture_sub_format_t fmt = {
+        .sample_rate = 16000,
+        .channels = 1,
+        .bits = 16,
+    };
+    audio_capture_sub_handle_t sub = NULL;
+    err = audio_capture_open_subscriber(capture, AUDIO_CAPTURE_SUB_APP, &fmt, "console/mic", &sub);
+    if (err != ESP_OK || sub == NULL) {
+        printf("mic: open subscriber failed (%s)\n", esp_err_to_name(err));
+        return 1;
+    }
+
+    enum { MIC_RATE_HZ = 16000, MIC_BLOCK_FRAMES = MIC_RATE_HZ / 10 };  /* 100 ms */
+    static int16_t buf[MIC_BLOCK_FRAMES];
+    int blocks = seconds * 10;
+    uint64_t flowed = 0;
+    for (int b = 0; b < blocks; b++) {
+        size_t got = audio_capture_sub_read(sub, buf, sizeof(buf), 2000);
+        if (got < sizeof(int16_t)) {
+            printf("mic %d: no data (got=%u)\n", b, (unsigned)got);
+            continue;
+        }
+        size_t n = got / sizeof(int16_t);
+        int64_t sum_sq = 0;
+        int32_t peak = 0;
+        for (size_t i = 0; i < n; i++) {
+            int32_t s = buf[i];
+            sum_sq += (int64_t)s * s;
+            if (s < 0) s = -s;
+            if (s > peak) peak = s;
+        }
+        int32_t rms = (int32_t)sqrt((double)sum_sq / (double)n);
+        flowed += got;
+        printf("mic %d: rms=%" PRId32 " peak=%" PRId32 " samples=%u\n", b, rms, peak, (unsigned)n);
+    }
+    audio_capture_close_subscriber(sub);
+    printf("mic: done, %u bytes captured\n", (unsigned)flowed);
+    return 0;
+}
+
 static void register_cap_cli_commands(void)
 {
 #if CONFIG_APP_CLAW_CAP_LUA
@@ -472,6 +533,15 @@ esp_err_t app_claw_cli_start(claw_hw_registry_handle_t registry)
             .func = cmd_hwmap,
         };
         ESP_ERROR_CHECK(esp_console_cmd_register(&hwmap_cmd));
+    }
+
+    {
+        esp_console_cmd_t mic_cmd = {
+            .command = "mic",
+            .help = "Capture microphone audio and print RMS/peak: mic [seconds 1..10]",
+            .func = cmd_mic,
+        };
+        ESP_ERROR_CHECK(esp_console_cmd_register(&mic_cmd));
     }
 
     printf("Type 'help' to list commands, or 'ls [keyword]' to list files\n");

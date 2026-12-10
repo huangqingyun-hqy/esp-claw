@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 
+# Windows caps CreateProcess command lines at 32767 chars. Some translation
+# units (e.g. main/app_fs.c) exceed it once many components are enabled, so
+# force Ninja to pass compile/link inputs through response files.
+set(CMAKE_NINJA_FORCE_RESPONSE_FILE ON)
+
 include("${CMAKE_SOURCE_DIR}/tools/cmake/esp_idf_patch.cmake")
 include("${CMAKE_SOURCE_DIR}/tools/cmake/flash_partition_defaults.cmake")
 
