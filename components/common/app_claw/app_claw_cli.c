@@ -20,6 +20,8 @@
 #include "audio_capture.h"
 #include "audio_hub.h"
 
+int app_claw_voice_asr(int seconds);
+
 #if CONFIG_APP_CLAW_CAP_LUA
 #include "cmd_cap_lua.h"
 #endif
@@ -550,6 +552,17 @@ static int cmd_rec(int argc, char **argv)
     return 0;
 }
 
+static int cmd_asr(int argc, char **argv)
+{
+    int seconds = 5;
+    if (argc >= 2) {
+        seconds = atoi(argv[1]);
+    }
+    printf("asr: listening %d s, please speak...\n", seconds);
+    app_claw_voice_asr(seconds);
+    return 0;
+}
+
 static void register_cap_cli_commands(void)
 {
 #if CONFIG_APP_CLAW_CAP_LUA
@@ -661,6 +674,15 @@ esp_err_t app_claw_cli_start(claw_hw_registry_handle_t registry)
             .func = cmd_rec,
         };
         ESP_ERROR_CHECK(esp_console_cmd_register(&rec_cmd));
+    }
+
+    {
+        esp_console_cmd_t asr_cmd = {
+            .command = "asr",
+            .help = "Stream microphone audio to iFlytek ASR and print text: asr [seconds 1..30]",
+            .func = cmd_asr,
+        };
+        ESP_ERROR_CHECK(esp_console_cmd_register(&asr_cmd));
     }
 
     printf("Type 'help' to list commands, or 'ls [keyword]' to list files\n");

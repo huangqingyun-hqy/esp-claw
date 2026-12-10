@@ -325,6 +325,13 @@ esp_err_t audio_mixer_start(const audio_mixer_config_t *config,
         .bits_per_sample  = m->cfg.bits,
     };
     int cret = esp_codec_dev_open(m->codec_dev, &fs);
+    /* The shared ES8311 may briefly reject the playback open while the ADC
+     * side is still settling; retry a few times before giving up. */
+    for (int attempt = 0; cret != ESP_CODEC_DEV_OK && attempt < 4; attempt++) {
+        ESP_LOGW(TAG, "codec_dev_open retry %d (err=%d)", attempt + 1, cret);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        cret = esp_codec_dev_open(m->codec_dev, &fs);
+    }
     if (cret != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "codec_dev_open failed: %d", cret);
         /* Suppress double-close in cleanup. */

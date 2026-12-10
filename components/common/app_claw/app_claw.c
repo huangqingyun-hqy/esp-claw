@@ -455,7 +455,7 @@ static void app_claw_audio_start_service(void)
             .duck_release_ms = 300, .output_volume = 80,
         },
         .capture = {
-            .sample_rate = 16000, .channels = 1, .bits = 16, .frame_ms = 20, .ring_frames = 8,
+            .sample_rate = 16000, .channels = 1, .bits = 16, .frame_ms = 20, .ring_frames = 50,
         },
     };
     esp_err_t err = audio_hub_start(&config);

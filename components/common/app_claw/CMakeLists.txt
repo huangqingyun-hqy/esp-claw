@@ -37,6 +37,7 @@ set(app_claw_srcs
     ${board_resources}
     "app_capabilities.c"
     "app_lua_modules.c"
+    "app_claw_voice.c"
 )
 
 if(CONFIG_APP_CLAW_ENABLE_CLI)
