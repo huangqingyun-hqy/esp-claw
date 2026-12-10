@@ -382,6 +382,11 @@ static int cmd_hwmap(int argc, char **argv)
     return err == ESP_OK ? 0 : 1;
 }
 
+/* The capture hub delivers fixed 20 ms frames (320 samples @16 kHz mono). */
+#define CLI_MIC_RATE_HZ    16000
+#define CLI_MIC_FRAME     (CLI_MIC_RATE_HZ / 50)   /* 20 ms */
+#define CLI_MIC_FRAMES_PER_SEC 50
+
 /* Quick microphone health check: subscribe to the audio hub capture stream
  * and print RMS/peak per 100 ms block. Usage: mic [seconds] (default 3). */
 static int cmd_mic(int argc, char **argv)
@@ -390,7 +395,7 @@ static int cmd_mic(int argc, char **argv)
     if (argc >= 2) {
         seconds = atoi(argv[1]);
         if (seconds < 1) seconds = 1;
-        if (seconds > 10) seconds = 10;
+        if (seconds > 60) seconds = 60;
     }
 
     audio_capture_handle_t capture = NULL;
@@ -401,7 +406,7 @@ static int cmd_mic(int argc, char **argv)
     }
 
     audio_capture_sub_format_t fmt = {
-        .sample_rate = 16000,
+        .sample_rate = CLI_MIC_RATE_HZ,
         .channels = 1,
         .bits = 16,
     };
@@ -412,31 +417,136 @@ static int cmd_mic(int argc, char **argv)
         return 1;
     }
 
-    enum { MIC_RATE_HZ = 16000, MIC_BLOCK_FRAMES = MIC_RATE_HZ / 10 };  /* 100 ms */
-    static int16_t buf[MIC_BLOCK_FRAMES];
-    int blocks = seconds * 10;
+    static int16_t frame[CLI_MIC_FRAME];
+    int blocks = seconds * 10;                     /* 100 ms per printed block */
     uint64_t flowed = 0;
     for (int b = 0; b < blocks; b++) {
-        size_t got = audio_capture_sub_read(sub, buf, sizeof(buf), 2000);
-        if (got < sizeof(int16_t)) {
-            printf("mic %d: no data (got=%u)\n", b, (unsigned)got);
-            continue;
-        }
-        size_t n = got / sizeof(int16_t);
         int64_t sum_sq = 0;
         int32_t peak = 0;
-        for (size_t i = 0; i < n; i++) {
-            int32_t s = buf[i];
-            sum_sq += (int64_t)s * s;
-            if (s < 0) s = -s;
-            if (s > peak) peak = s;
+        size_t samples = 0;
+        for (int half = 0; half < 5; half++) {     /* 5 x 20 ms = 100 ms */
+            size_t got = audio_capture_sub_read(sub, frame, sizeof(frame), 2000);
+            if (got < sizeof(int16_t)) {
+                continue;
+            }
+            size_t n = got / sizeof(int16_t);
+            for (size_t i = 0; i < n; i++) {
+                int32_t s = frame[i];
+                sum_sq += (int64_t)s * s;
+                if (s < 0) s = -s;
+                if (s > peak) peak = s;
+            }
+            samples += n;
+            flowed += got;
         }
-        int32_t rms = (int32_t)sqrt((double)sum_sq / (double)n);
-        flowed += got;
-        printf("mic %d: rms=%" PRId32 " peak=%" PRId32 " samples=%u\n", b, rms, peak, (unsigned)n);
+        if (samples == 0) {
+            printf("mic %d: no data\n", b);
+            continue;
+        }
+        int32_t rms = (int32_t)sqrt((double)sum_sq / (double)samples);
+        printf("mic %d: rms=%" PRId32 " peak=%" PRId32 " samples=%u\n", b, rms, peak, (unsigned)samples);
     }
     audio_capture_close_subscriber(sub);
-    printf("mic: done, %u bytes captured\n", (unsigned)flowed);
+    printf("mic: done, %u bytes captured (%d.%01d s)\n", (unsigned)flowed, seconds, 0);
+    return 0;
+}
+
+/* ---- WAV recording (16 kHz mono 16-bit PCM) ---------------------------- */
+
+static void wav_put_u32(FILE *f, uint32_t v)
+{
+    uint8_t b[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
+    fwrite(b, 1, 4, f);
+}
+
+static void wav_put_u16(FILE *f, uint16_t v)
+{
+    uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
+    fwrite(b, 1, 2, f);
+}
+
+static void wav_write_header(FILE *f, uint32_t data_bytes)
+{
+    const uint32_t rate = CLI_MIC_RATE_HZ;
+    const uint16_t channels = 1;
+    const uint16_t bits = 16;
+    fseek(f, 0, SEEK_SET);
+    fwrite("RIFF", 1, 4, f);
+    wav_put_u32(f, 36 + data_bytes);
+    fwrite("WAVE", 1, 4, f);
+    fwrite("fmt ", 1, 4, f);
+    wav_put_u32(f, 16);
+    wav_put_u16(f, 1);                      /* PCM */
+    wav_put_u16(f, channels);
+    wav_put_u32(f, rate);
+    wav_put_u32(f, rate * channels * (bits / 8));
+    wav_put_u16(f, channels * (bits / 8));
+    wav_put_u16(f, bits);
+    fwrite("data", 1, 4, f);
+    wav_put_u32(f, data_bytes);
+}
+
+/* Record microphone audio to a WAV file. Usage: rec [seconds] [path]
+ * Defaults: 5 seconds, /fatfs/record.wav. */
+static int cmd_rec(int argc, char **argv)
+{
+    int seconds = 5;
+    const char *path = "/fatfs/record.wav";
+    if (argc >= 2) {
+        seconds = atoi(argv[1]);
+        if (seconds < 1) seconds = 1;
+        if (seconds > 120) seconds = 120;
+    }
+    if (argc >= 3 && argv[2][0]) {
+        path = argv[2];
+    }
+
+    audio_capture_handle_t capture = NULL;
+    esp_err_t err = audio_hub_get_capture(&capture);
+    if (err != ESP_OK || capture == NULL) {
+        printf("rec: capture unavailable (%s)\n", esp_err_to_name(err));
+        return 1;
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        printf("rec: cannot open %s (%s)\n", path, strerror(errno));
+        return 1;
+    }
+    wav_write_header(f, 0);  /* patched below with the real size */
+
+    audio_capture_sub_format_t fmt = {
+        .sample_rate = CLI_MIC_RATE_HZ,
+        .channels = 1,
+        .bits = 16,
+    };
+    audio_capture_sub_handle_t sub = NULL;
+    err = audio_capture_open_subscriber(capture, AUDIO_CAPTURE_SUB_APP, &fmt, "console/rec", &sub);
+    if (err != ESP_OK || sub == NULL) {
+        printf("rec: open subscriber failed (%s)\n", esp_err_to_name(err));
+        fclose(f);
+        remove(path);
+        return 1;
+    }
+
+    static int16_t frame[CLI_MIC_FRAME];
+    int frames = seconds * CLI_MIC_FRAMES_PER_SEC;
+    uint32_t data_bytes = 0;
+    for (int i = 0; i < frames; i++) {
+        size_t got = audio_capture_sub_read(sub, frame, sizeof(frame), 2000);
+        if (got < sizeof(int16_t)) {
+            continue;
+        }
+        if (fwrite(frame, 1, got, f) != got) {
+            printf("rec: write failed (%s)\n", strerror(errno));
+            break;
+        }
+        data_bytes += (uint32_t)got;
+    }
+    audio_capture_close_subscriber(sub);
+    wav_write_header(f, data_bytes);
+    fclose(f);
+    printf("rec: %s, %u bytes PCM (%.1f s)\n", path, (unsigned)data_bytes,
+           (double)data_bytes / (CLI_MIC_RATE_HZ * 2.0));
     return 0;
 }
 
@@ -538,10 +648,19 @@ esp_err_t app_claw_cli_start(claw_hw_registry_handle_t registry)
     {
         esp_console_cmd_t mic_cmd = {
             .command = "mic",
-            .help = "Capture microphone audio and print RMS/peak: mic [seconds 1..10]",
+            .help = "Capture microphone audio and print RMS/peak: mic [seconds 1..60]",
             .func = cmd_mic,
         };
         ESP_ERROR_CHECK(esp_console_cmd_register(&mic_cmd));
+    }
+
+    {
+        esp_console_cmd_t rec_cmd = {
+            .command = "rec",
+            .help = "Record microphone audio to a WAV file: rec [seconds] [path] (default 5 s, /fatfs/record.wav)",
+            .func = cmd_rec,
+        };
+        ESP_ERROR_CHECK(esp_console_cmd_register(&rec_cmd));
     }
 
     printf("Type 'help' to list commands, or 'ls [keyword]' to list files\n");
