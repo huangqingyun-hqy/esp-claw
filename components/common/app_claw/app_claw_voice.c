@@ -243,10 +243,6 @@ int app_claw_voice_asr_text(int seconds, char *out, size_t out_size)
         return -1;
     }
     audio_capture_sub_format_t fmt = { .sample_rate = 16000, .channels = 1, .bits = 16 };
-    if (audio_capture_open_subscriber(capture, AUDIO_CAPTURE_SUB_APP, &fmt, "console/asr", &sub) != ESP_OK) {
-        printf("asr: open capture subscriber failed\n");
-        return -1;
-    }
 
     asr_ctx_t ctx = { 0 };
     int text_len = -1;
@@ -281,6 +277,13 @@ int app_claw_voice_asr_text(int seconds, char *out, size_t out_size)
         printf("asr: websocket connect timeout\n");
         goto cleanup;
     }
+    /* Subscribe only after the TLS handshake: capture data overflows the
+     * subscriber ring while the connection is still being established. */
+    if (audio_capture_open_subscriber(capture, AUDIO_CAPTURE_SUB_APP, &fmt, "console/asr", &sub) != ESP_OK) {
+        printf("asr: open capture subscriber failed\n");
+        goto cleanup;
+    }
+    printf("asr: listening %d s, please speak...\n", seconds);
 
     int sent = 0;
     int frames = seconds * 10;                     /* 10 batches of 100 ms */
@@ -311,12 +314,21 @@ int app_claw_voice_asr_text(int seconds, char *out, size_t out_size)
                      "{\"data\":{\"status\":1,\"format\":\"audio/L16;rate=16000\",\"encoding\":\"raw\",\"audio\":\"%s\"}}",
                      b64_buf);
         }
-        esp_websocket_client_send_text(client, json_buf, strlen(json_buf), pdMS_TO_TICKS(5000));
+        int sent_bytes = esp_websocket_client_send_text(client, json_buf, (int)strlen(json_buf), pdMS_TO_TICKS(1000));
+        if (sent_bytes < 0) {
+            printf("asr: ws send failed, aborting\n");
+            break;
+        }
         sent++;
     }
     snprintf(json_buf, 16384,
              "{\"data\":{\"status\":2,\"format\":\"audio/L16;rate=16000\",\"encoding\":\"raw\",\"audio\":\"\"}}");
     esp_websocket_client_send_text(client, json_buf, strlen(json_buf), pdMS_TO_TICKS(5000));
+    /* Capture done: release the subscriber so its ring stops overflowing. */
+    if (sub) {
+        audio_capture_close_subscriber(sub);
+        sub = NULL;
+    }
 
     /* Wait for the final result. */
     for (int i = 0; i < 100 && !ctx.final_seen; i++) {

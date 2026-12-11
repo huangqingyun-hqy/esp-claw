@@ -171,11 +171,11 @@ static void tts_event_handler(void *handler_args, esp_event_base_t base, int32_t
         if (data->payload_offset == 0) {
             ctx->msg_len = 0;
             ctx->msg_total = (data->payload_len > 0) ? (size_t)data->payload_len : (size_t)data->data_len;
-            if (ctx->msg_total + 1 > 65536) {
+            if (ctx->msg_total + 1 > 262144) {
                 ctx->msg_total = 0;   /* absurd message, drop */
             }
             if (ctx->msg_total && ctx->msg == NULL) {
-                ctx->msg = malloc(65536);
+                ctx->msg = malloc(262144);
             }
             if (ctx->msg == NULL) {
                 break;

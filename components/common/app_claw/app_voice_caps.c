@@ -123,6 +123,92 @@ static esp_err_t voice_listen_execute(const char *input_json, const claw_cap_cal
     return ESP_OK;
 }
 
+/* Strip fenced code blocks, inline code, markdown markers and URLs so TTS
+ * speaks prose only. Returns the usable length (0 = nothing speakable). */
+static size_t sanitize_for_speech(const char *in, char *out, size_t cap)
+{
+    bool in_fence = false;
+    size_t o = 0;
+    const char *p = in;
+    while (*p && o + 4 < cap) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+
+        /* Fence toggle (``` or ~~~). */
+        if ((len >= 3 && strncmp(p, "```", 3) == 0) ||
+            (len >= 3 && strncmp(p, "~~~", 3) == 0)) {
+            in_fence = !in_fence;
+            p += len + (eol ? 1 : 0);
+            continue;
+        }
+        if (!in_fence) {
+            for (size_t i = 0; i < len && o + 2 < cap; i++) {
+                char c = p[i];
+                if (c == '`' || c == '*' || c == '#' || c == '|' || c == '_') {
+                    continue;
+                }
+                if (c == '[' || c == ']' || c == '(' || c == ')') {
+                    continue;
+                }
+                if (c == ' ' && (o == 0 || out[o - 1] == ' ')) {
+                    continue;
+                }
+                if ((unsigned char)c < 0x20 && c != '\n') {
+                    continue;
+                }
+                out[o++] = c;
+            }
+            if (o + 1 < cap) {
+                out[o++] = ' ';
+            }
+        }
+        p += len + (eol ? 1 : 0);
+    }
+    /* Trim trailing spaces. */
+    while (o > 0 && (out[o - 1] == ' ' || out[o - 1] == '\n')) {
+        o--;
+    }
+    if (o + 1 < cap) {
+        out[o] = '\0';
+    } else {
+        out[cap - 1] = '\0';
+        o = cap - 1;
+    }
+    return o;
+}
+
+/* Run TTS off the caller's task: the event router must never block on a
+ * multi-second network operation. One speak at a time. */
+static volatile bool s_speak_running;
+
+static void speak_task(void *arg)
+{
+    char *text = (char *)arg;
+    app_claw_voice_speak(text);
+    free(text);
+    s_speak_running = false;
+    vTaskDelete(NULL);
+}
+
+static bool speak_async(const char *text)
+{
+    if (s_speak_running) {
+        printf("voice_speak: busy, dropping\n");
+        return false;
+    }
+    char *copy = strdup(text);
+    if (!copy) {
+        return false;
+    }
+    s_speak_running = true;
+    if (xTaskCreate(speak_task, "voice_speak", 8192, copy, 4, NULL) != pdPASS) {
+        s_speak_running = false;
+        free(copy);
+        return false;
+    }
+    return true;
+}
+
 static esp_err_t voice_speak_execute(const char *input_json, const claw_cap_call_context_t *ctx,
                                      char *output, size_t output_size)
 {
@@ -137,7 +223,69 @@ static esp_err_t voice_speak_execute(const char *input_json, const claw_cap_call
     }
     esp_err_t err = ESP_ERR_INVALID_ARG;
     if (text && text[0]) {
-        err = app_claw_voice_speak(text) == 0 ? ESP_OK : ESP_FAIL;
+        /* Speak only a short summary:
+         * 1) an explicit "[SPEAK] ..." line wins;
+         * 2) otherwise the first sentence of the sanitized reply (the persona
+         *    is told to lead with the answer, so that is the summary). */
+        char *spoken = calloc(1, 512);
+        if (spoken) {
+            const char *mark = strstr(text, "[SPEAK]");
+            if (mark) {
+                mark += strlen("[SPEAK]");
+                while (*mark == ' ' || *mark == '\t') mark++;
+                const char *end = mark;
+                while (*end && *end != '\n' && *end != '\r' &&
+                       (size_t)(end - mark) < 200) end++;
+                memcpy(spoken, mark, (size_t)(end - mark));
+                spoken[end - mark] = '\0';
+            } else {
+                sanitize_for_speech(text, spoken, 512);
+                /* Keep the first sentence only. Prefer CJK terminators; an
+                 * ASCII '.' only counts when it is not a decimal point and
+                 * the sentence is long enough to be meaningful. */
+                char *cut = NULL;
+                for (char *s = spoken; *s; s++) {
+                    if ((unsigned char)s[0] == 0xE3 && (unsigned char)s[1] == 0x80 &&
+                        ((unsigned char)s[2] == 0x82 || (unsigned char)s[2] == 0x81)) {
+                        cut = s;
+                        break;
+                    }
+                    if ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBC &&
+                        ((unsigned char)s[2] == 0x81 || (unsigned char)s[2] == 0x9F)) {
+                        cut = s;
+                        break;
+                    }
+                    if (*s == '\n') {
+                        cut = s;
+                        break;
+                    }
+                    if (*s == '.' || *s == '!' || *s == '?') {
+                        bool decimal = (*s == '.' && s > spoken &&
+                                        s[-1] >= '0' && s[-1] <= '9' &&
+                                        s[1] >= '0' && s[1] <= '9');
+                        if (!decimal) {
+                            cut = s;
+                            break;
+                        }
+                    }
+                }
+                if (cut && (cut - spoken) >= 6) {
+                    cut[0] = '\0';
+                } else if (!cut || (cut - spoken) < 6) {
+                    /* No usable terminator: cap at a reasonable spoken length. */
+                    if (strlen(spoken) > 160) {
+                        spoken[160] = '\0';
+                    }
+                }
+            }
+            if (spoken[0]) {
+                err = speak_async(spoken) ? ESP_OK : ESP_FAIL;
+            } else {
+                printf("voice_speak: nothing speakable\n");
+                err = ESP_ERR_INVALID_STATE;
+            }
+            free(spoken);
+        }
     }
     snprintf(output, output_size, "{\"ok\":%s}", err == ESP_OK ? "true" : "false");
     cJSON_Delete(root);

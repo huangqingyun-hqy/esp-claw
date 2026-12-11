@@ -175,6 +175,27 @@
     ]
   },
   {
+    "id": "agent_reply_speak",
+    "description": "Speak every agent text reply through the speaker via iFlytek TTS.",
+    "enabled": true,
+    "consume_on_match": false,
+    "ack": "agent reply spoken",
+    "match": {
+      "source_cap": "claw_core",
+      "event_type": "out_message",
+      "content_type": "text"
+    },
+    "actions": [
+      {
+        "type": "call_cap",
+        "cap": "voice_speak",
+        "input": {
+          "text": "{{event.text}}"
+        }
+      }
+    ]
+  },
+  {
     "id": "agent_out_message_send_message",
     "description": "Deliver agent output messages to the original IM chat.",
     "enabled": true,

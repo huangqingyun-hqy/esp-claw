@@ -16,3 +16,7 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
+
+# Long FATFS session rewrites during web chat can hold interrupts past
+# the 800 ms default on this flash chip.
+CONFIG_ESP_INT_WDT_TIMEOUT_MS=3000
