@@ -160,7 +160,7 @@ static void url_encode(const char *src, char *dst, size_t dst_size)
     dst[o] = '\0';
 }
 
-static bool build_signed_url(char *out, size_t out_size)
+static bool build_signed_url(char *out, size_t out_size, const char *host, const char *path)
 {
     time_t now = time(NULL);
     struct tm tm_gmt;
@@ -169,7 +169,7 @@ static bool build_signed_url(char *out, size_t out_size)
     strftime(date, sizeof(date), "%a, %d %b %Y %H:%M:%S GMT", &tm_gmt);
 
     char origin[256];
-    snprintf(origin, sizeof(origin), "host: %s\ndate: %s\nGET %s HTTP/1.1", ASR_HOST, date, ASR_PATH);
+    snprintf(origin, sizeof(origin), "host: %s\ndate: %s\nGET %s HTTP/1.1", host, date, path);
 
     const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
     unsigned char digest[32];
@@ -203,7 +203,7 @@ static bool build_signed_url(char *out, size_t out_size)
     url_encode((const char *)auth_b64, auth_enc, sizeof(auth_enc));
     url_encode(date, date_enc, sizeof(date_enc));
     snprintf(out, out_size, "wss://%s%s?authorization=%s&date=%s&host=%s",
-             ASR_HOST, ASR_PATH, auth_enc, date_enc, ASR_HOST);
+             host, path, auth_enc, date_enc, host);
     return true;
 }
 
@@ -217,7 +217,7 @@ static int b64_text(char *dst, size_t dst_size, const uint8_t *src, size_t len)
     return (int)out_len;
 }
 
-int app_claw_voice_asr(int seconds)
+int app_claw_voice_asr_text(int seconds, char *out, size_t out_size)
 {
     if (seconds < 1) seconds = 1;
     if (seconds > 30) seconds = 30;
@@ -231,7 +231,7 @@ int app_claw_voice_asr(int seconds)
     }
 
     char url[1600];
-    if (!build_signed_url(url, sizeof(url))) {
+    if (!build_signed_url(url, sizeof(url), ASR_HOST, ASR_PATH)) {
         printf("asr: failed to build signed url\n");
         return -1;
     }
@@ -249,6 +249,7 @@ int app_claw_voice_asr(int seconds)
     }
 
     asr_ctx_t ctx = { 0 };
+    int text_len = -1;
     ctx.events = xEventGroupCreate();
 
     char *json_buf = malloc(16384);
@@ -322,11 +323,10 @@ int app_claw_voice_asr(int seconds)
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 
-    if (ctx.text_len > 0) {
-        printf("ASR: %s\n", ctx.text);
-    } else {
-        printf("ASR: (no text recognized)\n");
+    if (out && out_size > 0) {
+        strlcpy(out, ctx.text, out_size);
     }
+    text_len = (int)ctx.text_len;
 
 cleanup:
     if (client) esp_websocket_client_destroy(client);
@@ -335,4 +335,17 @@ cleanup:
     free(json_buf);
     free(b64_buf);
     return 0;
+}
+
+/* REPL-friendly wrapper that prints the transcript. */
+int app_claw_voice_asr(int seconds)
+{
+    char text[512] = {0};
+    int n = app_claw_voice_asr_text(seconds, text, sizeof(text));
+    if (n > 0) {
+        printf("ASR: %s\n", text);
+    } else if (n == 0) {
+        printf("ASR: (no text recognized)\n");
+    }
+    return n;
 }

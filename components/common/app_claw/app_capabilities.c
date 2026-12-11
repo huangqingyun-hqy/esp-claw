@@ -58,6 +58,7 @@
 #endif
 #if CONFIG_APP_CLAW_CAP_SYSTEM
 #include "cap_system.h"
+esp_err_t app_voice_caps_register_group(void);
 #endif
 #if CONFIG_APP_CLAW_CAP_HTTP_REQUEST
 #include "cap_http_request.h"
@@ -648,6 +649,14 @@ static esp_err_t app_cap_register_skill_mgr(const app_claw_config_t *config,
 }
 #endif
 
+static esp_err_t app_cap_register_voice(const app_claw_config_t *config,
+                                        const app_claw_storage_paths_t *paths)
+{
+    (void)config;
+    (void)paths;
+    return app_voice_caps_register_group();
+}
+
 #if CONFIG_APP_CLAW_CAP_SYSTEM
 static esp_err_t app_cap_register_system(const app_claw_config_t *config,
                                          const app_claw_storage_paths_t *paths)
@@ -788,6 +797,7 @@ static const app_capability_group_entry_t s_capability_group_entries[] = {
 #endif
 #if CONFIG_APP_CLAW_CAP_SYSTEM
     { "cap_system", "System", "Register system cap", true, NULL, app_cap_register_system },
+    { "cap_voice", "Voice", "Register voice (ASR/TTS/loop) caps", true, NULL, app_cap_register_voice },
 #endif
 #if CONFIG_APP_CLAW_CAP_MEMORY && CONFIG_APP_CLAW_MEMORY_MODE_FULL
     { "claw_memory", "Memory", "Register claw_memory group", true, NULL, app_cap_register_memory },

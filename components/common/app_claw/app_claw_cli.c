@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,11 @@
 #include "audio_hub.h"
 
 int app_claw_voice_asr(int seconds);
+int app_claw_voice_speak(const char *text);
+int app_claw_voice_play_wav(const char *path);
+void app_voice_loop_set(bool enabled);
+void app_voice_set_volume(int percent);
+bool app_voice_loop_enabled(void);
 
 #if CONFIG_APP_CLAW_CAP_LUA
 #include "cmd_cap_lua.h"
@@ -563,6 +569,56 @@ static int cmd_asr(int argc, char **argv)
     return 0;
 }
 
+static int cmd_speak(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("Usage: speak <text>\n");
+        return 1;
+    }
+    char text[256] = {0};
+    for (int i = 1; i < argc; i++) {
+        if (i > 1) strncat(text, " ", sizeof(text) - strlen(text) - 1);
+        strncat(text, argv[i], sizeof(text) - strlen(text) - 1);
+    }
+    printf("speak: %s\n", text);
+    app_claw_voice_speak(text);
+    return 0;
+}
+
+static int cmd_play(int argc, char **argv)
+{
+    const char *path = argc >= 2 ? argv[1] : "/fatfs/record.wav";
+    app_claw_voice_play_wav(path);
+    return 0;
+}
+
+static int cmd_va(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("Usage: va <on|off>\n");
+        return 1;
+    }
+    if (strcmp(argv[1], "on") == 0) {
+        app_voice_loop_set(true);
+    } else if (strcmp(argv[1], "off") == 0) {
+        app_voice_loop_set(false);
+    } else {
+        printf("Usage: va <on|off>\n");
+        return 1;
+    }
+    return 0;
+}
+
+static int cmd_vol(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("Usage: vol <0-100>\n");
+        return 1;
+    }
+    app_voice_set_volume(atoi(argv[1]));
+    return 0;
+}
+
 static void register_cap_cli_commands(void)
 {
 #if CONFIG_APP_CLAW_CAP_LUA
@@ -674,6 +730,42 @@ esp_err_t app_claw_cli_start(claw_hw_registry_handle_t registry)
             .func = cmd_rec,
         };
         ESP_ERROR_CHECK(esp_console_cmd_register(&rec_cmd));
+    }
+
+    {
+        esp_console_cmd_t speak_cmd = {
+            .command = "speak",
+            .help = "Speak text through the speaker via iFlytek TTS: speak <text>",
+            .func = cmd_speak,
+        };
+        ESP_ERROR_CHECK(esp_console_cmd_register(&speak_cmd));
+    }
+
+    {
+        esp_console_cmd_t vol_cmd = {
+            .command = "vol",
+            .help = "Set speaker output volume: vol <0-100>",
+            .func = cmd_vol,
+        };
+        ESP_ERROR_CHECK(esp_console_cmd_register(&vol_cmd));
+    }
+
+    {
+        esp_console_cmd_t va_cmd = {
+            .command = "va",
+            .help = "Hands-free voice conversation loop: va <on|off>",
+            .func = cmd_va,
+        };
+        ESP_ERROR_CHECK(esp_console_cmd_register(&va_cmd));
+    }
+
+    {
+        esp_console_cmd_t play_cmd = {
+            .command = "play",
+            .help = "Play a 16 kHz mono 16-bit WAV: play [path]",
+            .func = cmd_play,
+        };
+        ESP_ERROR_CHECK(esp_console_cmd_register(&play_cmd));
     }
 
     {

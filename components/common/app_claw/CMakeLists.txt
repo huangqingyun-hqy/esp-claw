@@ -38,6 +38,8 @@ set(app_claw_srcs
     "app_capabilities.c"
     "app_lua_modules.c"
     "app_claw_voice.c"
+    "app_claw_voice_out.c"
+    "app_voice_caps.c"
 )
 
 if(CONFIG_APP_CLAW_ENABLE_CLI)
