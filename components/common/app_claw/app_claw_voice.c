@@ -8,6 +8,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <time.h>
 
@@ -44,42 +45,86 @@ static const char *TAG = "claw_voice";
 #define WS_CONNECTED_BIT BIT0
 #define WS_DONE_BIT      BIT1
 
+#define ASR_SEG_MAX 32
 typedef struct {
     EventGroupHandle_t events;
-    char text[512];
+    char seg[ASR_SEG_MAX][64];
+    int seg_count;
+    char text[1024];
     size_t text_len;
     int final_seen;
 } asr_ctx_t;
 
-static void append_text(asr_ctx_t *ctx, const char *piece)
+static void asr_join_text(asr_ctx_t *ctx)
 {
-    size_t n = strlen(piece);
-    if (ctx->text_len + n >= sizeof(ctx->text)) return;
-    memcpy(ctx->text + ctx->text_len, piece, n);
-    ctx->text_len += n;
+    ctx->text_len = 0;
+    ctx->text[0] = '\0';
+    /* Segment indices from iFlytek are 1-based: seg[0] is unused. */
+    for (int i = 1; i < ctx->seg_count; i++) {
+        size_t n = strlen(ctx->seg[i]);
+        if (ctx->text_len + n >= sizeof(ctx->text)) break;
+        memcpy(ctx->text + ctx->text_len, ctx->seg[i], n);
+        ctx->text_len += n;
+    }
     ctx->text[ctx->text_len] = '\0';
 }
 
 static void handle_result(asr_ctx_t *ctx, cJSON *result)
 {
-    const char *pgs = NULL;
     cJSON *pgs_item = cJSON_GetObjectItemCaseSensitive(result, "pgs");
-    if (cJSON_IsString(pgs_item)) pgs = pgs_item->valuestring;
+    const char *pgs = cJSON_IsString(pgs_item) ? pgs_item->valuestring : NULL;
 
     cJSON *ws = cJSON_GetObjectItemCaseSensitive(result, "ws");
     if (!cJSON_IsArray(ws)) return;
 
-    /* Dynamic correction ("rpl") is complex; for the CLI we only accumulate
-     * append-mode pieces, which already yields a usable transcript. */
-    if (pgs && strcmp(pgs, "rpl") == 0) return;
-
+    char piece[64] = {0};
+    size_t plen = 0;
     cJSON *item = NULL;
     cJSON_ArrayForEach(item, ws) {
         cJSON *cw = cJSON_GetObjectItemCaseSensitive(item, "cw");
         cJSON *first = cJSON_IsArray(cw) ? cJSON_GetArrayItem(cw, 0) : NULL;
         cJSON *w = first ? cJSON_GetObjectItemCaseSensitive(first, "w") : NULL;
-        if (cJSON_IsString(w)) append_text(ctx, w->valuestring);
+        if (cJSON_IsString(w)) {
+            size_t n = strlen(w->valuestring);
+            if (plen + n < sizeof(piece)) {
+                memcpy(piece + plen, w->valuestring, n);
+                plen += n;
+            }
+        }
     }
+    piece[plen] = '\0';
+    if (plen == 0) {
+        return;
+    }
+
+    if (pgs && strcmp(pgs, "rpl") == 0) {
+        /* Dynamic correction: replace segments [rg0, rg1] (1-based). */
+        cJSON *rg = cJSON_GetObjectItemCaseSensitive(result, "rg");
+        int rg0 = 1, rg1 = 1;
+        if (cJSON_IsArray(rg) && cJSON_GetArraySize(rg) >= 2) {
+            rg0 = cJSON_GetArrayItem(rg, 0)->valueint;
+            rg1 = cJSON_GetArrayItem(rg, 1)->valueint;
+        }
+        if (rg0 < 1) rg0 = 1;
+        if (rg1 < rg0) rg1 = rg0;
+        if (rg1 >= ASR_SEG_MAX) rg1 = ASR_SEG_MAX - 1;
+        strlcpy(ctx->seg[rg0], piece, sizeof(ctx->seg[rg0]));
+        for (int i = rg0 + 1; i <= rg1; i++) {
+            ctx->seg[i][0] = '\0';
+        }
+        if (ctx->seg_count < rg1 + 1) {
+            ctx->seg_count = rg1 + 1;
+        }
+    } else {
+        if (ctx->seg_count == 0) {
+            ctx->seg_count = 1;   /* first usable slot is index 1 */
+        }
+        if (ctx->seg_count < ASR_SEG_MAX) {
+            strlcpy(ctx->seg[ctx->seg_count], piece, sizeof(ctx->seg[ctx->seg_count]));
+            ctx->seg_count++;
+        }
+    }
+    asr_join_text(ctx);
 }
 
 static void ws_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data)
@@ -300,19 +345,33 @@ int app_claw_voice_asr_text(int seconds, char *out, size_t out_size)
         if (got < sizeof(int16_t)) {
             continue;
         }
+        {
+            /* Loudness check: distinguish a silent capture path from a
+             * protocol problem when iFlytek returns no text. */
+            int16_t *s = (int16_t *)batch;
+            size_t n = got / sizeof(int16_t);
+            int64_t sum_sq = 0;
+            for (size_t k = 0; k < n; k++) {
+                sum_sq += (int64_t)s[k] * s[k];
+            }
+            if (i % 10 == 0) {
+                printf("asr: batch %d rms=%u\n", i, (unsigned)sqrt((double)sum_sq / (n ? n : 1)));
+            }
+        }
         if (b64_text(b64_buf, 8192, (const uint8_t *)batch, got) < 0) {
             continue;
         }
         if (sent == 0) {
             snprintf(json_buf, 16384,
                      "{\"common\":{\"app_id\":\"%s\"},"
-                     "\"business\":{\"language\":\"zh_cn\",\"domain\":\"iat\",\"accent\":\"mandarin\",\"vad_eos\":10000},"
+                     "\"business\":{\"language\":\"zh_cn\",\"domain\":\"iat\",\"accent\":\"mandarin\",\"vad_eos\":10000,\"dwa\":\"wpgs\"},"
                      "\"data\":{\"status\":0,\"format\":\"audio/L16;rate=16000\",\"encoding\":\"raw\",\"audio\":\"%s\"}}",
                      CLAW_ASR_APPID, b64_buf);
         } else {
+            int st = (i + 1 == frames) ? 2 : 1;   /* last audio frame carries status 2 */
             snprintf(json_buf, 16384,
-                     "{\"data\":{\"status\":1,\"format\":\"audio/L16;rate=16000\",\"encoding\":\"raw\",\"audio\":\"%s\"}}",
-                     b64_buf);
+                     "{\"data\":{\"status\":%d,\"format\":\"audio/L16;rate=16000\",\"encoding\":\"raw\",\"audio\":\"%s\"}}",
+                     st, b64_buf);
         }
         int sent_bytes = esp_websocket_client_send_text(client, json_buf, (int)strlen(json_buf), pdMS_TO_TICKS(1000));
         if (sent_bytes < 0) {
@@ -346,7 +405,7 @@ cleanup:
     if (ctx.events) vEventGroupDelete(ctx.events);
     free(json_buf);
     free(b64_buf);
-    return 0;
+    return text_len;
 }
 
 /* REPL-friendly wrapper that prints the transcript. */

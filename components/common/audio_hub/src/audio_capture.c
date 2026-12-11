@@ -411,6 +411,12 @@ esp_err_t audio_capture_start(const audio_capture_config_t *config,
         .bits_per_sample  = h->cfg.bits,
     };
     int cret = esp_codec_dev_open(h->codec_dev, &fs);
+    /* ES8311 I2C occasionally fails right after power-up; retry briefly. */
+    for (int attempt = 0; cret != ESP_CODEC_DEV_OK && attempt < 4; attempt++) {
+        ESP_LOGW(TAG, "codec_dev_open retry %d (err=%d)", attempt + 1, cret);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        cret = esp_codec_dev_open(h->codec_dev, &fs);
+    }
     if (cret != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "codec_dev_open failed: %d", cret);
         capture_free_all(h);
