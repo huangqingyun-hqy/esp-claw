@@ -133,10 +133,19 @@ static void tts_write_pcm(tts_ctx_t *ctx, const char *b64, int b64_len)
     if (!ctx->track || b64_len <= 0) {
         return;
     }
-    static uint8_t pcm[32768];
+    static uint8_t *pcm;
+    if (!pcm) {
+        pcm = malloc(262144);
+        if (!pcm) {
+            ESP_LOGE(TAG, "pcm buffer alloc failed");
+            return;
+        }
+    }
     size_t out_len = 0;
-    if (mbedtls_base64_decode(pcm, sizeof(pcm), &out_len,
-                              (const unsigned char *)b64, (size_t)b64_len) != 0) {
+    int derr = mbedtls_base64_decode(pcm, 262144, &out_len,
+                                     (const unsigned char *)b64, (size_t)b64_len);
+    if (derr != 0) {
+        ESP_LOGE(TAG, "base64 decode failed: %d (b64_len=%d)", derr, b64_len);
         return;
     }
     size_t off = 0;
