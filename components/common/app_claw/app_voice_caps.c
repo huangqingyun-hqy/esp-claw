@@ -85,7 +85,7 @@ bool app_voice_loop_enabled(void)
 void app_voice_loop_set(bool enabled)
 {
     if (enabled && !s_loop_task) {
-        xTaskCreate(voice_loop_task, "voice_loop", 8192, NULL, 5, &s_loop_task);
+        xTaskCreate(voice_loop_task, "voice_loop", 16384, NULL, 5, &s_loop_task);
     }
     s_loop_enabled = enabled;
     printf("va: %s\n", enabled ? "listening (hands-free)" : "stopped");
@@ -201,7 +201,7 @@ static bool speak_async(const char *text)
         return false;
     }
     s_speak_running = true;
-    if (xTaskCreate(speak_task, "voice_speak", 8192, copy, 4, NULL) != pdPASS) {
+    if (xTaskCreate(speak_task, "voice_speak", 12288, copy, 4, NULL) != pdPASS) {
         s_speak_running = false;
         free(copy);
         return false;
